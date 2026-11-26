@@ -60,6 +60,9 @@ function WorkspaceContent({
       setPosition((previous) => previous.index === null
         ? previous : { ...previous, index: null });
   }, []);
+  const pauseForDictionary = useCallback(() => {
+    player.current?.pause();
+  }, []);
 
 
   function seek(seconds: number) {
@@ -102,6 +105,7 @@ function WorkspaceContent({
         onSeek={seek}
         onImport={(file) => { void importFile(file); }}
         onRemove={() => { setSeekError(null); void local.remove(); }}
+        onDictionaryOpen={pauseForDictionary}
       />
       {children}
     </div>

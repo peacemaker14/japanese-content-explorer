@@ -20,6 +20,17 @@ function raw(duration = "PT4M") {
 
 describe("normalizeVideo", () => {
   it.each([
+    ["creativeCommon", "creativeCommon"],
+    ["youtube", "youtube"],
+    [undefined, null],
+    [null, null],
+    ["unsupported", null],
+    [{ malformed: true }, null],
+  ])("preserves supported license evidence and treats optional/unsupported %j as unknown", (license, expected) => {
+    const input = raw();
+    expect(normalizeVideo({ ...input, status: { ...input.status, license } })?.license).toBe(expected);
+  });
+  it.each([
     ["PT4M", 240],
     ["PT20M", 1200],
   ])("accepts inclusive duration %s", (duration, seconds) => {

@@ -5,6 +5,33 @@ const json = (body: unknown, status = 200, headers?: HeadersInit) =>
   new Response(JSON.stringify(body), { status, headers });
 
 describe("official YouTube API client", () => {
+  it("keeps ordinary relevance searches unchanged and explicitly filters licensed date-first searches", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => json({ items: [] }));
+    const client = new YouTubeClient({ apiKey: "test-only", fetch: fetcher });
+    await client.search({ query: "query" });
+    await client.search({ query: "query", order: "date", videoLicense: "creativeCommon" });
+    await client.search({ query: "query", videoLicense: "any" });
+    const urls = fetcher.mock.calls.map(([input]) => new URL(String(input)));
+    expect(urls[0].searchParams.get("order")).toBe("relevance");
+    expect(urls[0].searchParams.has("videoLicense")).toBe(false);
+    expect(urls[1].searchParams.get("order")).toBe("date");
+    expect(urls[1].searchParams.get("videoLicense")).toBe("creativeCommon");
+    expect(urls[2].searchParams.get("videoLicense")).toBe("any");
+  });
+  it("stops an externally aborted request without retries or leaking transport details", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn<typeof fetch>(async (_input, init) => {
+      const { promise, reject } = Promise.withResolvers<Response>();
+      init?.signal?.addEventListener("abort", () => reject(new Error("private transport detail")), { once: true });
+      controller.abort();
+      return promise;
+    });
+    const client = new YouTubeClient({ apiKey: "test-only", fetch: fetcher });
+    await expect(client.videos(["abcdefghijk"], { signal: controller.signal })).rejects.toThrow("interrupted");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(client.search({ query: "query", signal: controller.signal })).rejects.toThrow("interrupted");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it("retries transport, 429 and 5xx at most three total attempts", async () => {
     for (const failure of ["transport", "429", "503"]) {
       const delays: number[] = [];

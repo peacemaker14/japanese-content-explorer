@@ -25,6 +25,7 @@ interface TranscriptReaderProps {
   onSeek: (seconds: number) => void;
   onImport: (file: File) => void;
   onRemove: () => void;
+  onDictionaryOpen: () => void;
 }
 
 function safeLicenseUrl(value: string | null): string | null {
@@ -54,6 +55,7 @@ export function TranscriptReader({
   onSeek,
   onImport,
   onRemove,
+  onDictionaryOpen,
 }: TranscriptReaderProps) {
   const id = useId();
   const [following, setFollowing] = useState<PublicTranscript | PersonalTranscript | null>(null);
@@ -137,6 +139,7 @@ export function TranscriptReader({
             id={id}
             onSeek={onSeek}
             onInteract={pauseFollow}
+            onDictionaryOpen={onDictionaryOpen}
           />
           {transcript.visibility === "public" ? (
             <details className="transcript-attribution">

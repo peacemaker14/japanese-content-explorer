@@ -24,7 +24,12 @@
     "catalog:report": "tsx scripts/catalog-report.ts",
     "transcripts:apply": "tsx scripts/transcripts-apply.ts",
     "learning:apply": "tsx scripts/learning-apply.ts",
-    "language:prepare": "tsx scripts/prepare-japanese-assets.ts"
+    "language:prepare": "tsx scripts/prepare-japanese-assets.ts",
+    "daily:run": "tsx scripts/daily.ts --run",
+    "daily:check": "tsx scripts/daily.ts --check",
+    "daily:install": "tsx scripts/install-local-jobs.ts",
+    "review:build": "tsx scripts/review-local.ts --build",
+    "review:local": "tsx scripts/review-local.ts --start"
   },
   "dependencies": {
     "@tanstack/react-virtual": "3.14.25",

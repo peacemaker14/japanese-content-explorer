@@ -4,14 +4,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { analyzeJapanese, fallbackJapaneseTokens, resetJapaneseTools } from "@/lib/japanese-tools";
 import type { JapaneseToken, JapaneseWordQuery } from "@/lib/japanese-tools-types";
-import type { PublicTranscript } from "@/lib/transcript-types";
-import type { PersonalTranscript } from "@/lib/personal-transcript";
+import type { Transcript } from "@/lib/transcript-types";
 import { formatTranscriptTime } from "@/lib/transcript-cues";
 import { useReadingPreferences } from "@/lib/use-reading-preferences";
 import { WordDictionary } from "./WordDictionary";
 import { Button } from "@/components/ui/button";
 
-type ReaderTranscript = PublicTranscript | PersonalTranscript;
+type ReaderTranscript = Pick<Transcript, "videoId" | "visibility" | "segments">;
 interface TranscriptWordsProps {
   transcript: ReaderTranscript;
   activeIndex: number | null;
@@ -20,6 +19,7 @@ interface TranscriptWordsProps {
   id: string;
   onSeek: (seconds: number) => void;
   onInteract: () => void;
+  onDictionaryOpen: () => void;
 }
 interface WordSelection {
   source: ReaderTranscript;
@@ -65,7 +65,7 @@ function selectedCueTokens(tokens: JapaneseToken[], selection: WordSelection): J
   return result;
 }
 
-export function TranscriptWords({ transcript, activeIndex, canSeek, autoFollow, id, onSeek, onInteract }: TranscriptWordsProps) {
+export function TranscriptWords({ transcript, activeIndex, canSeek, autoFollow, id, onSeek, onInteract, onDictionaryOpen }: TranscriptWordsProps) {
   const preferences = useReadingPreferences();
   const [activated, setActivated] = useState<ReaderTranscript | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
@@ -272,6 +272,7 @@ export function TranscriptWords({ transcript, activeIndex, canSeek, autoFollow, 
                         onFocus={() => setRoving({ source: transcript, cue: index, start: token.start })}
                         onKeyDown={(event) => wordKey(event, key)}
                         onClick={() => {
+                          onDictionaryOpen();
                           pauseFollow();
                           setActivated(transcript);
                           setSelection({ source: transcript, cue: index, token, serial: ++selectionSerial.current, query: { text: segment.text, start: token.start, end: token.end } });

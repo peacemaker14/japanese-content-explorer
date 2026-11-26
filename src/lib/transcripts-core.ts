@@ -59,7 +59,10 @@ export async function getPublicTranscript(youtubeId: string, pool?: Pool): Promi
   return result.rows[0] ?? null;
 }
 
-export async function applyTranscripts(input: unknown, pool?: Pool): Promise<{ applied: number }> {
+export async function applyTranscripts(
+  input: unknown, pool?: Pool,
+  options?: { requirePublicVideo?: boolean; expectedDailyArtifacts?: Record<string, string> },
+): Promise<{ applied: number }> {
   const decisions = validateTranscripts(input);
   if (!decisions.length) return { applied: 0 };
   const client = await (pool ?? getPool()).connect();
@@ -72,6 +75,33 @@ export async function applyTranscripts(input: unknown, pool?: Pool): Promise<{ a
     const ids = new Map(locked.rows.map((row) => [row.youtube_id, row.id]));
     if (decisions.some((decision) => !ids.has(decision.videoId)))
       throw new Error("Unknown transcript video ID; nothing applied.");
+    if (options?.requirePublicVideo) {
+      // A separate statement gets a fresh snapshot after any curator lock wait.
+      // Filtering the locking SELECT itself can retain stale membership evidence.
+      const eligible = await client.query<{ youtube_id: string }>(
+        `SELECT v.youtube_id FROM videos v
+         WHERE v.youtube_id = ANY($1::text[]) AND ${publicVideoPredicate}`,
+        [decisions.map((decision) => decision.videoId)],
+      );
+      if (eligible.rows.length !== decisions.length)
+        throw new Error("Sharing unavailable: every video must still be publicly eligible; nothing applied.");
+    }
+    if (options?.expectedDailyArtifacts) {
+      // Retry also locks video then queue. Hold both until the exact-body grant commits.
+      const snapshots = await client.query<{ video_id: number; asr_state: string; artifact_sha256: string | null }>(
+        `SELECT video_id,asr_state,artifact_sha256 FROM daily_review_items
+         WHERE video_id=ANY($1::integer[]) ORDER BY video_id FOR UPDATE`,
+        [[...ids.values()]],
+      );
+      const byId = new Map(snapshots.rows.map(row => [row.video_id, row]));
+      for (const decision of decisions) {
+        const snapshot = byId.get(ids.get(decision.videoId)!);
+        if (!Object.hasOwn(options.expectedDailyArtifacts, decision.videoId) ||
+            snapshot?.asr_state !== "ready" ||
+            snapshot.artifact_sha256 !== options.expectedDailyArtifacts[decision.videoId])
+          throw new Error("Refresh required: the approved daily artifact changed before sharing; nothing applied.");
+      }
+    }
     for (const decision of decisions) {
       // Full replacement, including rights fields: a new body or source can never inherit an old grant.
       await client.query(

@@ -14,6 +14,7 @@ import {
   index,
   check,
   jsonb,
+  date,
 } from "drizzle-orm/pg-core";
 
 export const languageStatus = pgEnum("language_status", [
@@ -214,3 +215,49 @@ export const videoSources = pgTable(
     ),
   ],
 );
+
+export const dailyPipelineRuns = pgTable("daily_pipeline_runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  localDate: date("local_date").notNull().unique(),
+  timezone: text("timezone").notNull(),
+  status: text("status").notNull().default("running"),
+  discoveryState: text("discovery_state").notNull().default("pending"),
+  ingestionRunId: uuid("ingestion_run_id").references(() => ingestionRuns.id),
+  newVideoCount: integer("new_video_count").notNull().default(0),
+  asrAttemptCount: integer("asr_attempt_count").notNull().default(0),
+  leaseToken: uuid("lease_token"),
+  leaseUntil: time("lease_until"),
+  startedAt: time("started_at").notNull().defaultNow(),
+  updatedAt: time("updated_at").notNull().defaultNow(),
+  finishedAt: time("finished_at"),
+  errorCode: text("error_code"),
+}, (t) => [
+  check("daily_run_status", sql`${t.status} IN ('running','completed','partial','failed')`),
+  check("daily_discovery_state", sql`${t.discoveryState} IN ('pending','running','completed','partial','failed','interrupted')`),
+  check("daily_new_cap", sql`${t.newVideoCount} BETWEEN 0 AND 10`),
+  check("daily_asr_cap", sql`${t.asrAttemptCount} BETWEEN 0 AND 10`),
+  check("daily_error_code", sql`${t.errorCode} IS NULL OR ${t.errorCode} ~ '^[a-z][a-z0-9_]{0,79}$'`),
+]);
+
+export const dailyReviewItems = pgTable("daily_review_items", {
+  videoId: integer("video_id").primaryKey().references(() => videos.id, { onDelete: "cascade" }),
+  firstRunId: uuid("first_run_id").notNull().references(() => dailyPipelineRuns.id),
+  enqueuedAt: time("enqueued_at").notNull().defaultNow(),
+  asrState: text("asr_state").notNull().default("queued"),
+  attemptRunId: uuid("attempt_run_id").references(() => dailyPipelineRuns.id),
+  attemptToken: uuid("attempt_token"),
+  attemptedAt: time("attempted_at"),
+  finishedAt: time("finished_at"),
+  errorCode: text("error_code"),
+  artifactSha256: text("artifact_sha256"),
+  model: text("model"),
+  modelRevision: text("model_revision"),
+  licenseStatus: text("license_status"),
+  licenseCheckedAt: time("license_checked_at"),
+}, (t) => [
+  check("daily_asr_state", sql`${t.asrState} IN ('queued','running','ready','no_speech','failed','blocked','skipped')`),
+  check("daily_license", sql`${t.licenseStatus} IS NULL OR ${t.licenseStatus} = 'creativeCommon'`),
+  check("daily_item_error_code", sql`${t.errorCode} IS NULL OR ${t.errorCode} ~ '^[a-z][a-z0-9_]{0,79}$'`),
+  check("daily_artifact_hash", sql`${t.artifactSha256} IS NULL OR ${t.artifactSha256} ~ '^[a-f0-9]{64}$'`),
+  index("daily_review_queue").on(t.asrState, t.enqueuedAt, t.videoId),
+]);

@@ -14,6 +14,7 @@ export interface NormalizedVideo {
   defaultAudioLanguage: string | null;
   embeddable: true;
   madeForKids: boolean | null;
+  license: "creativeCommon" | "youtube" | null;
   languageStatus: "unverified" | "likely_ja";
 }
 
@@ -37,6 +38,7 @@ const videoSchema = z.object({
     privacyStatus: z.literal("public"),
     embeddable: z.literal(true),
     madeForKids: z.boolean().optional(),
+    license: z.unknown().optional(),
   }),
 });
 
@@ -113,6 +115,10 @@ export function normalizeVideo(raw: unknown): NormalizedVideo | null {
     defaultAudioLanguage,
     embeddable: true,
     madeForKids: status.madeForKids ?? null,
+    license:
+      status.license === "creativeCommon" || status.license === "youtube"
+        ? status.license
+        : null,
     languageStatus:
       defaultAudioLanguage && /^ja(?:-|$)/i.test(defaultAudioLanguage)
         ? "likely_ja"

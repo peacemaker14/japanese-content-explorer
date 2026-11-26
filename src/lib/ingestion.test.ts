@@ -5,9 +5,11 @@ import {
   importTomboManifest,
   tomboJapaneseIds,
   validateCollectionOptions,
+  upsertVideoWithSources,
   type IngestionClient,
 } from "./ingestion";
 import { YouTubeApiError } from "./youtube/client";
+import { normalizeVideo } from "./youtube/normalize";
 
 function raw(id: string, title = "APIの元のタイトル") {
   return {
@@ -72,6 +74,38 @@ describe("collection inputs", () => {
 });
 
 describe.skipIf(!hasTestDatabase)("collection with isolated PostgreSQL", () => {
+  it("lets callers roll back the shared upsert and makes insert-only conflicts entirely read-only", async () => {
+    await withTestDatabase(async (pool) => {
+      const { rows: [run] } = await pool.query("INSERT INTO ingestion_runs(kind) VALUES('collect') RETURNING id");
+      const { rows: [interest] } = await pool.query("SELECT id FROM interests WHERE slug='gaming'");
+      const source = { kind: "youtube_query" as const, key: "gaming:test", query: "test", interestId: interest.id };
+      const video = normalizeVideo(raw("abcdefghijk"))!;
+      const connection = await pool.connect();
+      try {
+        await connection.query("BEGIN");
+        expect(await upsertVideoWithSources(connection, run.id, video, [source], "insert_only")).toMatchObject({ inserted: true });
+        await connection.query("ROLLBACK");
+        expect((await pool.query("SELECT count(*)::int AS n FROM videos")).rows[0].n).toBe(0);
+        expect((await pool.query("SELECT count(*)::int AS n FROM video_sources")).rows[0].n).toBe(0);
+        expect((await pool.query("SELECT count(*)::int AS n FROM video_interests")).rows[0].n).toBe(0);
+        await connection.query("BEGIN");
+        await upsertVideoWithSources(connection, run.id, video, [source], "refresh");
+        await connection.query("COMMIT");
+        await pool.query("UPDATE videos SET status='hidden',reviewed_at=now(),review_note='Owner decision'");
+        const before = (await pool.query("SELECT * FROM videos")).rows;
+        await connection.query("BEGIN");
+        expect(await upsertVideoWithSources(connection, run.id,
+          { ...video, title: "Must not overwrite" },
+          [{ ...source, key: "gaming:other", query: "other" }], "insert_only")).toBeNull();
+        await connection.query("COMMIT");
+        expect((await pool.query("SELECT * FROM videos")).rows).toEqual(before);
+        expect((await pool.query("SELECT source_key FROM video_sources")).rows).toEqual([{ source_key: "gaming:test" }]);
+        expect((await pool.query("SELECT count(*)::int AS n FROM video_interests")).rows[0].n).toBe(1);
+      } finally {
+        connection.release();
+      }
+    });
+  });
   it("deduplicates enrichment, retains both sources and never undoes manual correction/publication", async () => {
     await withTestDatabase(async (pool) => {
       const client = clientWith(["abcdefghijk"]);

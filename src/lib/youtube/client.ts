@@ -66,6 +66,9 @@ export interface SearchOptions {
   query: string;
   pageToken?: string;
   deadline?: number;
+  order?: "relevance" | "date";
+  videoLicense?: "any" | "creativeCommon";
+  signal?: AbortSignal;
 }
 export interface SearchResult {
   ids: string[];
@@ -73,6 +76,7 @@ export interface SearchResult {
 }
 export interface RequestOptions {
   deadline?: number;
+  signal?: AbortSignal;
 }
 
 export class YouTubeClient {
@@ -93,6 +97,9 @@ export class YouTubeClient {
     query,
     pageToken,
     deadline,
+    order = "relevance",
+    videoLicense,
+    signal,
   }: SearchOptions): Promise<SearchResult> {
     const data = await this.request(
       "search",
@@ -102,14 +109,16 @@ export class YouTubeClient {
         relevanceLanguage: "ja",
         regionCode: "JP",
         maxResults: "50",
-        order: "relevance",
+        order,
         videoDuration: "medium",
         videoEmbeddable: "true",
         safeSearch: "moderate",
         q: query,
         ...(pageToken ? { pageToken } : {}),
+        ...(videoLicense ? { videoLicense } : {}),
       },
       deadline,
+      signal,
     );
     const parsed = z.array(searchItem).safeParse(data.items);
     if (!parsed.success) throw new YouTubeApiError("invalidSearchResponse");
@@ -121,7 +130,7 @@ export class YouTubeClient {
 
   async videos(
     ids: string[],
-    { deadline }: RequestOptions = {},
+    { deadline, signal }: RequestOptions = {},
   ): Promise<unknown[]> {
     if (ids.length === 0) return [];
     if (ids.length > 50 || ids.some((id) => !youtubeIdPattern.test(id))) {
@@ -132,6 +141,7 @@ export class YouTubeClient {
         "videos",
         { part: "snippet,contentDetails,statistics,status", id: ids.join(",") },
         deadline,
+        signal,
       )
     ).items;
   }
@@ -140,6 +150,7 @@ export class YouTubeClient {
     endpoint: "search" | "videos",
     parameters: Record<string, string>,
     externalDeadline?: number,
+    signal?: AbortSignal,
   ) {
     const deadline = externalDeadline ?? this.now() + 35_000;
     const key = this.apiKey ?? env("YOUTUBE_API_KEY");
@@ -148,9 +159,12 @@ export class YouTubeClient {
     url.search = new URLSearchParams({ ...parameters, key }).toString();
 
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (signal?.aborted) throw new YouTubeApiError("interrupted");
       const remaining = deadline - this.now();
       if (remaining <= 0) throw new YouTubeApiError("deadlineExceeded");
       const controller = new AbortController();
+      const abort = () => controller.abort();
+      signal?.addEventListener("abort", abort, { once: true });
       const timer = setTimeout(
         () => controller.abort(),
         Math.min(10_000, remaining),
@@ -170,13 +184,15 @@ export class YouTubeClient {
           if (response.ok) throw new YouTubeApiError("invalidResponse");
         }
       } catch (error) {
+        if (signal?.aborted) throw new YouTubeApiError("interrupted");
         if (error instanceof YouTubeApiError) throw error;
         clearTimeout(timer);
         if (attempt === 2) throw new YouTubeApiError("transportFailure");
-        await this.delay(1000 * (attempt + 1), deadline);
+        await this.delay(1000 * (attempt + 1), deadline, signal);
         continue;
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
       }
 
       if (response.ok) {
@@ -209,14 +225,27 @@ export class YouTubeClient {
           : Date.parse(retryAfter) - this.now();
         if (Number.isFinite(seconds)) delay = Math.max(delay, seconds);
       }
-      await this.delay(delay, deadline);
+      await this.delay(delay, deadline, signal);
     }
     throw new YouTubeApiError("transportFailure");
   }
 
-  private async delay(milliseconds: number, deadline: number) {
+  private async delay(milliseconds: number, deadline: number, signal?: AbortSignal) {
     if (this.now() + milliseconds >= deadline)
       throw new YouTubeApiError("deadlineExceeded");
-    await this.sleep(milliseconds);
+    if (signal?.aborted) throw new YouTubeApiError("interrupted");
+    if (!signal) {
+      await this.sleep(milliseconds);
+      return;
+    }
+    const { promise, reject } = Promise.withResolvers<never>();
+    const abort = () => reject(new YouTubeApiError("interrupted"));
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    try {
+      await Promise.race([this.sleep(milliseconds), promise]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
   }
 }

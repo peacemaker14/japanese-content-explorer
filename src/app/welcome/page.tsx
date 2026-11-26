@@ -2,6 +2,8 @@ import Link from "next/link";
 import { acceptPrivacy } from "../privacy-actions";
 import { safeNext } from "@/lib/consent";
 import { Button } from "@/components/ui/button";
+import { headers } from "next/headers";
+import { isLocalReviewRequest } from "@/lib/local-review-access";
 export const metadata = { title: "Before you explore" };
 export default async function Welcome({
   searchParams,
@@ -9,6 +11,7 @@ export default async function Welcome({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const raw = await searchParams;
+  const allowLocalReview = isLocalReviewRequest(await headers());
   return (
     <section className="legal opens">
       <h1>Before you explore.</h1>
@@ -34,7 +37,7 @@ export default async function Welcome({
         You can reset your acknowledgment in the footer.
       </p>
       <form action={acceptPrivacy}>
-        <input type="hidden" name="next" value={safeNext(raw.next)} />
+        <input type="hidden" name="next" value={safeNext(raw.next, { allowLocalReview })} />
         <Button type="submit">
           Acknowledge &amp; continue
         </Button>

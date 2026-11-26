@@ -15,6 +15,13 @@
       "when": 1793667268816,
       "tag": "0001_transcript_permissions_learning",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1793774357973,
+      "tag": "0002_daily_review_queue",
+      "breakpoints": true
     }
   ]
 }

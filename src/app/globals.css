@@ -6,6 +6,7 @@
 @import "./base.css";
 @import "./controls.css";
 @import "./transitions.css";
+@import "./review.css";
 @theme inline { --font-sans: var(--font-body); }
 
 body { display: flex; flex-direction: column; }

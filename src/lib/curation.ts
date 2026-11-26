@@ -72,17 +72,23 @@ type LockedVideo = {
   embeddable: boolean;
   fresh: boolean;
   default_audio_language: string | null;
+  reviewed_at: string | null;
 };
 export async function applyCuration(
   input: unknown,
   pool: Pool = getPool(),
+  options?: { expectedReviewedAt?: Record<string, string | null> },
 ): Promise<{ applied: number }> {
   const decisions = validateCuration(input);
+  const expectations = options?.expectedReviewedAt;
+  if (expectations !== undefined && decisions.some((decision) =>
+    !Object.hasOwn(expectations, decision.youtubeId)))
+    throw new Error("Refresh required: every decision needs its original review timestamp.");
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const locked = await client.query<LockedVideo>(
-      `SELECT id, youtube_id, embeddable, default_audio_language,
+      `SELECT id, youtube_id, embeddable, default_audio_language, reviewed_at::text,
       metadata_updated_at > now() - interval '29 days' AS fresh
       FROM videos WHERE youtube_id = ANY($1::text[]) ORDER BY youtube_id FOR UPDATE`,
       [decisions.map((d) => d.youtubeId)],
@@ -92,6 +98,8 @@ export async function applyCuration(
     for (const decision of decisions) {
       const row = byId.get(decision.youtubeId);
       if (!row) throw new Error(`Unknown video ID: ${decision.youtubeId}`);
+      if (expectations !== undefined && expectations[decision.youtubeId] !== row.reviewed_at)
+        throw new Error("Refresh required: an owner decision changed; nothing applied.");
       if (
         decision.languageStatus === "likely_ja" &&
         !/^ja(?:-|$)/i.test(row.default_audio_language ?? "")

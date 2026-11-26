@@ -221,6 +221,66 @@ describe.skipIf(!hasTestDatabase)("atomic database curation", () => {
       ).toEqual(["abcdefghijk"]);
     });
   });
+  it("requires an own expectation for every decision and compares exact timestamp text before any write", async () => {
+    await withTestDatabase(async (pool) => {
+      await video(pool);
+      await video(pool, "zzzzzzzzzzz");
+      await applyCuration([decision({ status: "hidden" })], pool);
+      await pool.query(
+        `UPDATE videos SET reviewed_at='2026-01-01 00:00:00.123456+00' WHERE youtube_id='abcdefghijk'`,
+      );
+      const inputs = [
+        decision({ status: "candidate", interests: ["food-cooking"], subtopics: [] }),
+        decision({ youtubeId: "zzzzzzzzzzz" }),
+      ];
+      const inherited = Object.create({ abcdefghijk: "2026-01-01 00:00:00.123456+00", zzzzzzzzzzz: null });
+      await expect(applyCuration(inputs, pool, { expectedReviewedAt: inherited })).rejects.toThrow("every decision");
+      await expect(applyCuration(inputs, pool, {
+        expectedReviewedAt: { abcdefghijk: "2026-01-01 00:00:00.123+00", zzzzzzzzzzz: null },
+      })).rejects.toThrow("Refresh required");
+      const { rows: [original] } = await pool.query(
+        `SELECT reviewed_at::text FROM videos WHERE youtube_id='abcdefghijk'`,
+      );
+      await expect(applyCuration(inputs, pool, {
+        expectedReviewedAt: { abcdefghijk: original.reviewed_at, zzzzzzzzzzz: "stale" },
+      })).rejects.toThrow("Refresh required");
+      expect((await pool.query(`SELECT youtube_id,status FROM videos ORDER BY youtube_id`)).rows).toEqual([
+        { youtube_id: "abcdefghijk", status: "hidden" },
+        { youtube_id: "zzzzzzzzzzz", status: "candidate" },
+      ]);
+      expect((await exportCuration("hidden", pool))[0]).toMatchObject({
+        interests: ["gaming"], subtopics: ["gaming/reviews"],
+      });
+      await applyCuration(inputs, pool, {
+        expectedReviewedAt: { abcdefghijk: original.reviewed_at, zzzzzzzzzzz: null },
+      });
+      expect((await exportCuration("candidate", pool))[0]).toMatchObject({
+        interests: ["food-cooking"], subtopics: [],
+      });
+    });
+  });
+  it("waits for a concurrent curator and rejects the stale decision without replacing memberships", async () => {
+    await withTestDatabase(async (pool) => {
+      await video(pool);
+      const owner = await pool.connect();
+      try {
+        await owner.query("BEGIN");
+        await owner.query(`UPDATE videos SET status='hidden',review_note='New owner rejection',reviewed_at=now()`);
+        const stale = applyCuration([decision()], pool, {
+          expectedReviewedAt: { abcdefghijk: null },
+        });
+        await owner.query("COMMIT");
+        await expect(stale).rejects.toThrow("Refresh required");
+        expect((await pool.query("SELECT status,review_note FROM videos")).rows).toEqual([
+          { status: "hidden", review_note: "New owner rejection" },
+        ]);
+        expect((await pool.query("SELECT * FROM video_interests")).rows).toHaveLength(0);
+      } finally {
+        await owner.query("ROLLBACK");
+        owner.release();
+      }
+    });
+  });
   it("reports distinct publication totals separately from memberships and channel repetition", async () => {
     await withTestDatabase(async (pool) => {
       await video(pool);

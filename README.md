@@ -107,7 +107,7 @@ The coordinator also holds the measured result height while pending, so a shorte
 
 Transcript availability, source, visibility and sharing permission are separate. `Transcript` contains `videoId`, `source` (`whisper|creator_provided`), `visibility` (`private|public`), `sharingPermission` (`unknown|granted`) and timed `segments` (`start,end,text`). Operator imports default to **private/unknown**, including creator-provided material. `npm run transcripts:apply -- --file .local/transcript-decisions.json` validates the whole file, locks affected videos and atomically replaces content/rights; replacement never silently inherits a grant. Public queries require **both public and granted**, plus the normal fresh/reviewed/published video guard. Private segments and permission notes are never selected into public responses.
 
-Sentence highlighting follows the actual YouTube IFrame clock, including gaps/overlaps/exclusive ends. Clicking a timestamp seeks without starting paused playback. Clicking a word opens its dictionary details without seeking or changing playback. Auto-follow is explicit, initially off, and pauses on manual reader interaction. The native YouTube player retains its own controls and policies; it can choose an automatic dub, so select Japanese/original audio in its playback settings when needed for immersion.
+Sentence highlighting follows the actual YouTube IFrame clock, including gaps/overlaps/exclusive ends. Clicking a timestamp seeks without starting paused playback. Opening a word’s dictionary details pauses video playback without seeking, including keyboard activation, in both public and local Review readers. Closing the dictionary leaves playback paused; resume using the native player controls. Auto-follow is explicit, initially off, and pauses on manual reader interaction. The native YouTube player retains its own controls and policies; it can choose an automatic dub, so select Japanese/original audio in its playback settings when needed for immersion.
 
 Personal JSON/Whisper JSON, VTT and SRT files up to 5 MiB are parsed on-device, always forced private/unknown, and stored per video in browser IndexedDB. Imported public/granted claims are ignored. No file/text upload, server action or model request occurs. Reload restores the local file; confirmed removal deletes it. Blocked/quota storage is reported honestly; an unsaved in-page file is explicitly identified as not persistent.
 
@@ -144,11 +144,197 @@ The owner's later request adds a separate private operator workflow, not a publi
 
 The current manifest contains 378 publications. The latest run resumed 363 completed pairs and generated the 15 additions; one failed Japanese-tagged format selector was recovered explicitly using its listed original, untagged M4A format `140`. Optional `--only YOUTUBE_ID` selects one published video. Output defaults to ignored `.local/transcripts/`: one timestamped JSON and WebVTT file per video, plus `batch.json` with actual per-ID outcomes for the last invocation. Matching pairs resume without downloading/inference again. Temporary audio/downloader metadata are deleted after each attempt. Retries are explicit; no browser-cookie extraction, access bypass or hidden retry loop. A YouTube bot challenge stops the run and leaves pending entries visible.
 
-An explicit `--audio-format 'bestaudio[language^=ja][ext=m4a]'` can select an available original Japanese M4A track when a default audio asset fails. The selector fails if no matching track is available; it does not add automatic retries, cookies or access bypasses. Existing JSON/VTT pairs are left intact on resume; only a missing VTT is regenerated.
+An explicit `--audio-format 'bestaudio[language^=ja][ext=m4a]'` can select an available original Japanese M4A track when a default audio asset fails. The selector fails if no matching track is available; it does not add automatic retries, cookies or access bypasses. Resume validates exact JSON provenance and cues before trusting a file. Only a missing or mismatched derived VTT is repaired; malformed JSON stays intact until explicit Retry quarantine.
 
 JSON includes word timings, model provenance, `machineGenerated: true` and `humanReviewed: false`; WebVTT identifies machine origin. Requested Japanese decoding is not detected-language verification. Empty model results are labeled `no_speech_detected`, never invented text. Recognition may contain errors/hallucinations. Transcription itself never changes publication, language evidence or curator difficulty. Files remain private by default; only separately authorized text copies enter the website. No transcripts/audio enter Git and no media is hosted by the website.
 
 Unavailable non-finite optional confidence/word-alignment measurements are stored as `null` with per-segment `qualityWarnings`, never fabricated as zero or emitted as invalid JSON. Spoken cue timestamps remain strictly finite, nonnegative and positive-duration. Recognized text is preserved even when an optional model measurement is unavailable.
+
+Manifest modes take a nonblocking `<output>/.transcribe.lock`, including ordinary
+manual batches. Default manifests accept only published entries; explicit
+`--allow-candidates` additionally authorizes genuine candidate entries, never
+hidden entries or forged publication. Empty manifests are zero-work success.
+`--inspect` validates cached files without MLX and emits hashes/provenance without
+text. `--check` needs no manifest and imports the runtime and resolves only the
+pinned offline cache. `--quarantine-invalid --only ID` requires one manifest-
+authorized ID and journals existing invalid regular components into a unique
+private quarantine directory; valid output is never archived. Quarantine resumes
+interrupted moves but refuses changed files. Inspect/check/quarantine are exclusive.
+`--report PATH` selects a private transcription report instead of `batch.json`.
+
+Stable Python exits: `0` success/no-speech/zero-work; `1` per-ID download/inference
+failure; `2` invalid input/artifact/report; `3` missing runtime/cache; `4` bot
+challenge; `6` output lock busy; `130` interruption. Busy emits only a minimal
+locked JSON result and writes no report or artifacts. Missing reports and parent
+timeouts are failures, never inferred zero-work success. Artifact SHA-256 is over
+the exact parsed JSON bytes; symlinked artifact paths and files over 20 MiB reject.
+
+### Explicit daily configuration and state
+
+The local daily workflow selects `.local/daily.env`, or an explicit `DAILY_CONFIG_FILE`.
+Keep it and its referenced database environment file owner-only (`0600`):
+
+```dotenv
+DAILY_DATABASE_ENV=.local/production.env
+DAILY_WHISPER_PYTHON=/Users/bayu/nightgig/tombo/server/.venv/bin/python
+DAILY_OUTPUT_DIR=.local/transcripts
+DAILY_ENVIRONMENT=production
+```
+
+Paths resolve against this repository. `DAILY_ENVIRONMENT` is `production` or `test`;
+the selected database file must contain `DATABASE_URL`, `YOUTUBE_API_KEY` and
+`SITE_URL`. Daily code never implicitly loads `.env.local`. Child environments
+exclude competing credentials and model tokens and force offline model lookup.
+The explicit TLS pool is limited to two connections.
+
+Migration `0002_daily_review_queue.sql` adds one fenced daily row per local date
+and a video-keyed ASR review queue. Database checks enforce ten discovery inserts
+and ten reserved ASR attempts per date. The queue stores status, hash, pinned model
+and license evidence, not pending transcript text, words, audio or local paths.
+Video publication remains the existing `videos.status`; these tables confer no
+publication or transcript-sharing permission. Apply migrations explicitly before
+enabling local jobs; builds and web startup do not migrate.
+
+Daily discovery is deliberately narrower than ordinary collection: one date-ordered
+Creative Commons first page for each of the existing ten queries, no pagination,
+and a five-minute deadline. Current official metadata must explicitly say public,
+embeddable, non-Made-for-Kids, Japanese creator audio (`ja`/`ja-*`), 240–1200 seconds
+and `license=creativeCommon`. Missing evidence is not inferred from a title.
+Every existing ID is excluded, including rejected/hidden and published records.
+Eligible records sort newest first, with two taxonomy-order allocation passes
+before filling remaining slots. Scarcity produces fewer than ten, not relaxed
+rules. All query suggestions/provenance merge into each actual new candidate.
+
+The fenced transaction inserts at most the date's remaining slots and enqueues
+only successful new inserts. It cannot publish, rate or mark a video human-reviewed.
+Discovery starts once per date; an interrupted start is finalized rather than
+searched again. API failure can retain already-enriched work as partial, with
+sanitized evidence; a date rollover or lost lease cannot commit a new batch.
+
+### Daily runs and recovery
+
+```sh
+npm run daily:check
+npm run daily:run
+```
+
+`daily:check` validates Node 22, selected private configuration, executables,
+database/schema/taxonomy and the pinned offline Python runtime/cache. It does not
+search, download, infer or install. `daily:run` may discover and reconcile valid
+cached output without MLX/cache/downloader availability; prerequisites block only
+unfinished inference, leaving pending work visible and returning nonzero.
+
+The daily supervisor owns a detached IPC-only worker process group, never the
+terminal's group. Run/scheduled modes have a four-hour bound, check two minutes
+and quarantine helper one minute, including a thirty-second cleanup grace.
+Inspect/check/quarantine Python calls are bounded to sixty seconds and each
+inference to thirty minutes. Interruption, timeouts, startup failure and missing
+reports cannot become empty success.
+
+PostgreSQL-clock leases last 120 seconds with a 30-second fenced heartbeat and
+advisory key `72654322`, distinct from metadata maintenance. Reserved attempts,
+including failed/interrupted attempts, consume the date's ten slots. Recovery
+affects only the expired owner's reservations; late workers cannot overwrite a
+new retry. Existing cache validates before reservation and costs no inference.
+Official metadata is checked again before ASR. Hidden, deleted or newly ineligible
+items do not download; ordinary failures require explicit owner Retry. Challenges
+and busy output locks stop the ASR phase. No worker calls curation, transcript
+sharing or learning import.
+
+Scheduled invocations use 09:00 in the captured machine IANA zone. After 09:00 a
+missing date is due; before then, catch-up requires actual missed previous-day
+history, not an invented initial backlog. Catch-up charges today. Scheduled
+completed dates skip; manual runs can process queued work with unused slots but
+never reset counters or repeat started discovery. At midnight no new attempt or
+discovery insertion starts; in-flight inference remains charged to its reservation
+date. Only this job's API-bearing manifests/reports and stale queue license
+snapshots expire after 29 days; generated private ASR is not purged by this job.
+
+### Owner Review on this Mac
+
+```sh
+npm run review:build
+npm run review:local
+```
+
+Open **http://127.0.0.1:4318/review**. The dedicated `.next-review` build does not
+load daily production configuration or inspect queue/artifact files. Start selects
+the explicit private configuration, checks its database/schema and binds only
+`127.0.0.1:4318`; an occupied port fails instead of changing port or binding globally.
+The dashboard labels **Production environment** or **Test environment** prominently.
+
+Review pages and actions require the explicit local flag, exact Host and a
+non-Vercel process; mutations additionally require the exact local Origin.
+Denied requests do not load private configuration, queue data or artifacts.
+The consent acknowledgment remains required before thumbnails/playback; its
+local-only return allowlist leads back to Review. There is no public Review link,
+login, CORS allowance or public private-text endpoint. Trusted local programs are
+inside this Mac's trust boundary.
+
+Pending, Published and Rejected tabs include only daily queue IDs, with twenty-row
+keyset pages and explicit Refresh/Load more. Every row shows its official video
+thumbnail: select **Preview video** on the image to open the native YouTube player
+inline, then press Play. Only one preview is open at a time; switching or closing
+removes the old player. Previewing never publishes a video or shares text.
+**Open review** leads to playback, private text and owner decisions in the full
+workspace. Paused cue seeking, readings and dictionary reuse the public reader's
+controls without weakening its permission guard. Missing thumbnails have a
+labeled fallback; unavailable embeds retain the original YouTube link. Machine
+output stays private and unreviewed; corrupt/missing/no-speech results have
+explanations and explicit Retry instead of substitute text.
+
+Publish video applies one owner-authored curation decision; it does not import or
+grant a transcript. Topic suggestions remain unreviewed until selected. Keep
+Unrated unless assessed; verified Japanese requires your actual observation and
+note. Reject records hidden status and a reason, not deletion. Review later leaves
+the candidate unchanged and moves to another pending item. Stale owner forms fail
+with **Refresh required** before any membership write and keep the entered draft.
+Retry safely archives only invalid output under the lock, then queues work for
+the next run; a manual run can use remaining daily attempts.
+
+Transcript sharing is a separate body-bound owner action. Publish the video first,
+then review the displayed text, explicitly confirm quality and enter permission
+evidence. Share refetches current official CC/public/embeddable/non-Made-for-Kids/
+Japanese eligibility; omitted or changed license, quota failure, missing/no-speech
+output or a changed body hash applies nothing and preserves inputs. The descriptor
+buffer used for display/projection is hashed exactly, not reserialized. Share locks
+the video and queue, rechecks public eligibility after lock waits and requires the
+same ready queue hash through commit, so a concurrent Retry invalidates the form.
+Attribution uses current creator/title/source plus machine-transcription disclosure
+and [YouTube's official licensing reference](https://support.google.com/youtube/answer/2797468).
+Permission evidence records the actual check time, reviewed body hash and owner
+note. This is not an ownership audit of third-party music/assets. Original machine
+origin and `humanReviewed:false` are not rewritten into an accuracy claim.
+
+### Managed login services
+
+After explicit production migration, successful `daily:check` and `review:build`:
+
+```sh
+npm run daily:install
+```
+
+The installer validates prerequisites, refuses unrelated plist/label/port conflicts,
+and manages only `com.yorimichi.daily` and `com.yorimichi.review` in the current
+user's `gui/<uid>` launchd domain. Owner-only plists contain absolute executing Node,
+TSX, repository and private configuration paths—not credentials. `Umask=63`,
+private logs in `.local/daily/logs/` and `ExitTimeOut=45` protect the thirty-second
+child cleanup grace. Daily uses foreground `caffeinate -i`, 09:00 local calendar
+plus RunAtLoad and no KeepAlive. Review uses foreground loopback launch, RunAtLoad,
+KeepAlive and a thirty-second restart throttle.
+
+```sh
+launchctl print gui/$(id -u)/com.yorimichi.daily
+launchctl print gui/$(id -u)/com.yorimichi.review
+launchctl bootout gui/$(id -u)/com.yorimichi.daily
+launchctl bootout gui/$(id -u)/com.yorimichi.review
+```
+
+The Mac must be powered on and logged in. There is no sudo, system wake schedule
+or work-while-logged-out promise. Missed calendar events coalesce; captured-date
+RunAtLoad gating handles login catch-up without replaying every missed day.
+Registration or today's manual/login run is not proof of tomorrow's calendar fire.
+The existing public Vercel metadata-refresh cron and Tombo remain unchanged.
 
 ## Metadata retention and deployment
 
@@ -271,3 +457,62 @@ Six offline exporter regression tests pass. The initial recovered WebVTT was par
 - The live maintenance endpoint returned 401 without authorization and 200 with a count-only success response using the configured secret. A new successful production refresh row completed after the request's database-clock baseline, with matching response counts and no error. No rows were due, so this invocation made no YouTube requests.
 - The authenticated Vercel dashboard confirmed Cron Jobs **Enabled** with `/api/cron/refresh-metadata` scheduled at `0 3 * * *` UTC; Hobby uses a flexible one-hour execution window. Existing Deployment Failures notification channels were all checked, including web/email; no preferences were changed. Configuration does not prove scheduled execution or notification delivery, and deployment-failure notifications are not a claim of runtime cron-failure alerting. Manual maintenance is also available with `node --env-file=.local/production.env node_modules/tsx/dist/cli.mjs scripts/refresh-metadata.ts`. The CLI remains unauthenticated; the dashboard was accessed through an owned browser tab.
 - Disposable PostgreSQL/browser fixtures and render captures were removed after proof; real private review exports and operator environment files are retained. Delete API-bearing exports before 30 days. No Tombo application files were changed.
+
+### Daily pipeline and local Review proof — 4 November 2026
+
+- **407 tests across 35 TypeScript files** passed with the explicit direct
+  nonproduction database; **29 Python tests**, TypeScript and ESLint passed.
+  Both production builds passed with an unavailable `DAILY_CONFIG_FILE`, without
+  requiring daily private configuration, queue files or ASR access.
+- Isolated discovery supplied 17 eligible IDs and inserted/queued exactly ten;
+  a second invocation inserted zero and made no further API-adapter requests.
+  No video or transcript was published by the worker.
+- A real supervised isolated candidate attempt used mlx-whisper `0.4.3` and pinned
+  revision `a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb`, generated 70 cues for
+  291.001 seconds of audio, and stored an exact JSON hash matching the queue.
+  ffprobe read 70 WebVTT packets. This particular output contained repetition
+  and remained unapproved; inference success is not a quality endorsement.
+- Actual consented 390/1280px Review checks exercised defer, hidden rejection,
+  video-only publication without text/badge, stale decision draft preservation,
+  and the separate test-only 200-cue transcript grant with body-bound evidence.
+  A changed displayed body returned Refresh required and kept the permission
+  draft. Missing and deliberate no-speech fixtures showed explanations, no fake
+  cues and disabled sharing. All fixture decisions were isolated, not production
+  owner approvals.
+- Native playback advanced; cue seeking reached 12 seconds while paused with the
+  same iframe. Furigana/Romaji/dictionary worked; phone common targets measured at
+  least 44px, focus had a 2px outline, reduced motion was honored and no document
+  overflow remained. Fresh-context review found and resolved a shared-reader grid
+  placement defect and a concurrent Share/Retry snapshot race. The new real-DB
+  regression preserves the previous grant when Retry invalidates a waiting Share.
+- Hallmark's real ten-capture render sweep reported **0 FAIL / 1 reviewed WARN**
+  (the existing shared pressed/destructive primitive recipes). Its captures show
+  acknowledgment only; functional Review was inspected separately using actual
+  consented, settled desktop/phone captures. Disposable schema/files were removed.
+- Foreign Host requests returned 404; Vercel-mode Review pages returned 404 even
+  with the local flag set. A live missing-Origin action returned an explicit
+  no-changes denial. Cross-route known-action POSTs exposed no private content;
+  their HTTP 200/empty responses are not treated as successful mutations.
+  The existing deployed public `/review` returned 404, and unauthenticated
+  maintenance remained 401. No new public deployment is claimed by this local work.
+- Migration `0002` was explicitly applied to development and production after
+  isolated verification. Real production `daily:check` passed. The 4 November
+  production run completed with **10 new candidates / 10 ASR attempts / 10 ready /
+  0 queued**. All ten still had official CC eligibility at verification; ten exact
+  JSON hashes matched their queue records and ffprobe read **1,482 WebVTT packets**
+  matching the 1,482 generated cues. This is artifact/inference proof, not owner
+  text-quality approval.
+- Production publication and sharing stayed **378 → 378** and **12 → 12**.
+  The second same-day manual run skipped without changing counters, hashes or
+  artifact modification times. No production owner approval was made.
+- Both owner-only LaunchAgents were installed in `gui/501`. `launchctl print`
+  showed the daily Hour=9/Minute=0 calendar, one RunAtLoad invocation and exit 0;
+  that invocation honestly skipped the completed date. Review was running, and
+  `lsof` showed only **127.0.0.1:4318** listening. Its actual Production environment
+  queue showed ten ready candidates; a private 154-cue workspace was inspected
+  with sharing disabled while the video remained candidate. Plists/logs are 0600.
+  Tomorrow's calendar firing has not yet been observed.
+- Aggregate local evidence is `.local/daily/verification-2026-11-04.json`.
+  The installed dashboard is **http://127.0.0.1:4318/review**. Local services remain
+  running/registered; disposable test schemas, artifacts, render captures and
+  smoke drivers were removed.

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { getPool } from "../db/client";
 import { taxonomy, youtubeIdPattern } from "./taxonomy";
@@ -40,13 +40,13 @@ export interface IngestionSummary {
   errorMessage: string | null;
 }
 export class IngestionInputError extends Error {}
-interface Source {
+export interface IngestionSource {
   kind: "youtube_query" | "tombo_manifest";
   key: string;
   query: string | null;
   interestId: number | null;
 }
-type Candidates = Map<string, Map<string, Source>>;
+type Candidates = Map<string, Map<string, IngestionSource>>;
 
 /** Validate before creating a run or making any API calls. */
 export function validateCollectionOptions(
@@ -167,7 +167,7 @@ function addCandidate(
   candidates: Candidates,
   summary: IngestionSummary,
   id: string,
-  source: Source,
+  source: IngestionSource,
 ) {
   summary.candidatesCount++;
   let sources = candidates.get(id);
@@ -277,65 +277,15 @@ async function commitBatch(
   try {
     await connection.query("BEGIN");
     for (const video of normalized.values()) {
-      const {
-        rows: [row],
-      } = await connection.query<{
-        id: number;
-        inserted: boolean;
-        reviewed_at: Date | null;
-      }>(
-        `
-        INSERT INTO videos(youtube_id,title,description,channel_id,channel_title,thumbnail_url,published_at,
-          duration_seconds,view_count,default_audio_language,embeddable,made_for_kids,language_status)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-        ON CONFLICT(youtube_id) DO UPDATE SET title=EXCLUDED.title, description=EXCLUDED.description,
-          channel_id=EXCLUDED.channel_id, channel_title=EXCLUDED.channel_title, thumbnail_url=EXCLUDED.thumbnail_url,
-          published_at=EXCLUDED.published_at, duration_seconds=EXCLUDED.duration_seconds, view_count=EXCLUDED.view_count,
-          default_audio_language=EXCLUDED.default_audio_language, embeddable=EXCLUDED.embeddable,
-          made_for_kids=EXCLUDED.made_for_kids, metadata_updated_at=now(),
-          language_status=CASE WHEN videos.language_status='verified_ja' THEN videos.language_status ELSE EXCLUDED.language_status END
-        RETURNING id, (xmax=0) AS inserted, reviewed_at`,
-        [
-          video.youtubeId,
-          video.title,
-          video.description,
-          video.channelId,
-          video.channelTitle,
-          video.thumbnailUrl,
-          video.publishedAt,
-          video.durationSeconds,
-          video.viewCount,
-          video.defaultAudioLanguage,
-          video.embeddable,
-          video.madeForKids,
-          video.languageStatus,
-        ],
+      const result = await upsertVideoWithSources(
+        connection,
+        runId,
+        video,
+        [...candidates.get(video.youtubeId)!.values()],
+        "refresh",
       );
-      if (row.inserted) inserted++;
-      else updated++;
-      for (const source of candidates.get(video.youtubeId)!.values()) {
-        await connection.query(
-          `INSERT INTO video_sources(video_id,ingestion_run_id,source_kind,source_key,query_text,interest_id)
-          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-          [
-            row.id,
-            runId,
-            source.kind,
-            source.key,
-            source.query,
-            source.interestId,
-          ],
-        );
-        if (source.interestId !== null && row.reviewed_at === null) {
-          await connection.query(
-            `INSERT INTO video_interests(video_id,interest_id,source,reviewed)
-            SELECT $1,$2,'query',false WHERE NOT EXISTS (
-              SELECT 1 FROM video_interests WHERE video_id=$1 AND (reviewed=true OR source='manual')
-            ) ON CONFLICT DO NOTHING`,
-            [row.id, source.interestId],
-          );
-        }
-      }
+      if (result?.inserted) inserted++;
+      else if (result) updated++;
     }
     await connection.query("COMMIT");
     return { inserted, updated };
@@ -345,4 +295,70 @@ async function commitBatch(
   } finally {
     connection.release();
   }
+}
+
+/** The caller owns the transaction, including all source and suggestion writes. */
+export async function upsertVideoWithSources(
+  client: PoolClient,
+  runId: string,
+  video: NormalizedVideo,
+  sources: readonly IngestionSource[],
+  mode: "refresh" | "insert_only",
+): Promise<{ videoId: number; inserted: boolean } | null> {
+  const conflict =
+    mode === "insert_only"
+      ? "DO NOTHING"
+      : `DO UPDATE SET title=EXCLUDED.title, description=EXCLUDED.description,
+        channel_id=EXCLUDED.channel_id, channel_title=EXCLUDED.channel_title, thumbnail_url=EXCLUDED.thumbnail_url,
+        published_at=EXCLUDED.published_at, duration_seconds=EXCLUDED.duration_seconds, view_count=EXCLUDED.view_count,
+        default_audio_language=EXCLUDED.default_audio_language, embeddable=EXCLUDED.embeddable,
+        made_for_kids=EXCLUDED.made_for_kids, metadata_updated_at=now(),
+        language_status=CASE WHEN videos.language_status='verified_ja' THEN videos.language_status ELSE EXCLUDED.language_status END`;
+  const {
+    rows: [row],
+  } = await client.query<{
+    id: number;
+    inserted: boolean;
+    reviewed_at: Date | null;
+  }>(
+    `INSERT INTO videos(youtube_id,title,description,channel_id,channel_title,thumbnail_url,published_at,
+      duration_seconds,view_count,default_audio_language,embeddable,made_for_kids,language_status)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+    ON CONFLICT(youtube_id) ${conflict}
+    RETURNING id, (xmax=0) AS inserted, reviewed_at`,
+    [
+      video.youtubeId,
+      video.title,
+      video.description,
+      video.channelId,
+      video.channelTitle,
+      video.thumbnailUrl,
+      video.publishedAt,
+      video.durationSeconds,
+      video.viewCount,
+      video.defaultAudioLanguage,
+      video.embeddable,
+      video.madeForKids,
+      video.languageStatus,
+    ],
+  );
+  // Insert-only conflicts must not alter provenance or curated memberships.
+  if (!row) return null;
+  for (const source of sources) {
+    await client.query(
+      `INSERT INTO video_sources(video_id,ingestion_run_id,source_kind,source_key,query_text,interest_id)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+      [row.id, runId, source.kind, source.key, source.query, source.interestId],
+    );
+    if (source.interestId !== null && row.reviewed_at === null) {
+      await client.query(
+        `INSERT INTO video_interests(video_id,interest_id,source,reviewed)
+        SELECT $1,$2,'query',false WHERE NOT EXISTS (
+          SELECT 1 FROM video_interests WHERE video_id=$1 AND (reviewed=true OR source='manual')
+        ) ON CONFLICT DO NOTHING`,
+        [row.id, source.interestId],
+      );
+    }
+  }
+  return { videoId: row.id, inserted: row.inserted };
 }

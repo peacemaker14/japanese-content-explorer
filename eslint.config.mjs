@@ -9,6 +9,9 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
+    ".next-review/**",
+    // Private runtime state and disposable verification artifacts are not source.
+    ".local/**",
     "out/**",
     "build/**",
     "next-env.d.ts",

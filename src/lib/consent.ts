@@ -1,6 +1,6 @@
 import { youtubeIdPattern } from "./taxonomy";
 export const CONSENT_COOKIE = "jce.consent";
-export function safeNext(value: unknown): string {
+export function safeNext(value: unknown, options?: { allowLocalReview?: boolean }): string {
   if (
     typeof value !== "string" ||
     !value.startsWith("/") ||
@@ -13,6 +13,10 @@ export function safeNext(value: unknown): string {
     if (url.origin !== "https://internal.invalid") return "/";
     const p = url.pathname;
     if (p === "/explore") return "/" + url.search;
+    if (options?.allowLocalReview && value.split(/[?#]/, 1)[0] === p && (
+      p === "/review" ||
+      (p.startsWith("/review/") && youtubeIdPattern.test(p.slice(8)))
+    )) return p + url.search;
     if (
       p === "/" ||
       p === "/saved" ||

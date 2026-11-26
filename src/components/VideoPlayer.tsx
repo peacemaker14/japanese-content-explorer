@@ -25,6 +25,7 @@ const errors: Record<number, string> = {
 
 export interface VideoPlayerHandle {
   seekTo(seconds: number): boolean;
+  pause(): boolean;
 }
 
 interface VideoPlayerProps {
@@ -64,6 +65,15 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
         seekTo(seconds) {
           if (!ready.current || !instance.current) return false;
           return seekPlayerTo(instance.current, youtubeId, seconds);
+        },
+        pause() {
+          if (!ready.current || !instance.current) return false;
+          try {
+            instance.current.pauseVideo();
+            return true;
+          } catch {
+            return false;
+          }
         },
       }),
       [youtubeId],

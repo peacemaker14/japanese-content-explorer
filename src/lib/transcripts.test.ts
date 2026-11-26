@@ -135,6 +135,67 @@ describe.skipIf(!hasTestDatabase)("permission-separated transcript database beha
       expect(await getPublicTranscript("abcdefghijk", pool)).not.toBeNull();
     });
   });
+  it("requires every locked video to remain public before any guarded batch writes", async () => {
+    await withTestDatabase(async (pool) => {
+      await fixture(pool);
+      const other = await fixture(pool, "zzzzzzzzzzz");
+      await applyTranscripts([publicRecord()], pool, { requirePublicVideo: true });
+      const original = (await pool.query("SELECT * FROM transcripts")).rows;
+      for (const change of ["status='candidate'", "status='hidden'", "metadata_updated_at=now()-interval '29 days'",
+        "embeddable=false", "language_status='unverified'"]) {
+        await pool.query("UPDATE videos SET status='published',metadata_updated_at=now(),embeddable=true,language_status='likely_ja' WHERE id=$1", [other]);
+        await pool.query(`UPDATE videos SET ${change} WHERE id=$1`, [other]);
+        await expect(applyTranscripts([privateRecord(), publicRecord("zzzzzzzzzzz")], pool,
+          { requirePublicVideo: true })).rejects.toThrow("Sharing unavailable:");
+        expect((await pool.query("SELECT * FROM transcripts")).rows).toEqual(original);
+      }
+      await pool.query("UPDATE videos SET status='published',metadata_updated_at=now(),embeddable=true,language_status='likely_ja' WHERE id=$1", [other]);
+      await pool.query("DELETE FROM video_interests WHERE video_id=$1", [other]);
+      await expect(applyTranscripts([privateRecord(), publicRecord("zzzzzzzzzzy")], pool,
+        { requirePublicVideo: true })).rejects.toThrow("Unknown transcript video ID");
+      await expect(applyTranscripts([privateRecord(), publicRecord("zzzzzzzzzzz")], pool,
+        { requirePublicVideo: true })).rejects.toThrow("Sharing unavailable:");
+      expect((await pool.query("SELECT * FROM transcripts")).rows).toEqual(original);
+      // The explicit guard is opt-in: existing CLI private imports remain supported.
+      await applyTranscripts([privateRecord("zzzzzzzzzzz")], pool);
+      expect((await pool.query("SELECT count(*)::int AS count FROM transcripts")).rows[0].count).toBe(2);
+    });
+  });
+  it("rechecks membership after waiting for a concurrent curator's video lock", async () => {
+    await withTestDatabase(async (pool) => {
+      const id = await fixture(pool);
+      await applyTranscripts([publicRecord()], pool);
+      const original = (await pool.query("SELECT * FROM transcripts")).rows;
+      const curator = await pool.connect();
+      let pending: Promise<{ error?: unknown }> | undefined;
+      try {
+        await curator.query("BEGIN");
+        const { rows: [owner] } = await curator.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        await curator.query("SELECT id FROM videos WHERE id=$1 FOR UPDATE", [id]);
+        await curator.query("DELETE FROM video_interests WHERE video_id=$1", [id]);
+        pending = applyTranscripts([{ ...publicRecord(), segments: [{ start: 0, end: 1, text: "Must not replace" }] }],
+          pool, { requirePublicVideo: true }).then(() => ({}), (error: unknown) => ({ error }));
+        const deadline = Date.now() + 5000;
+        let waiting = false;
+        while (Date.now() < deadline) {
+          const { rows: [state] } = await pool.query<{ waiting: boolean }>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS waiting", [owner.pid]);
+          if (state.waiting) { waiting = true; break; }
+        }
+        expect(waiting).toBe(true);
+        await curator.query("COMMIT");
+        const result = await pending;
+        expect(result.error).toBeInstanceOf(Error);
+        expect((result.error as Error).message).toContain("Sharing unavailable:");
+        expect((await pool.query("SELECT * FROM transcripts")).rows).toEqual(original);
+        expect(await getPublicTranscript("abcdefghijk", pool)).toBeNull();
+      } finally {
+        await curator.query("ROLLBACK");
+        curator.release();
+        await pending;
+      }
+    });
+  });
   it("serializes summary/basis only with a current grant and never permission evidence", async () => {
     await withTestDatabase(async (pool) => {
       const id = await fixture(pool);
